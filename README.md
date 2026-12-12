@@ -8,6 +8,8 @@ Code Doctor helps Claude Code and Codex prepare a complete reading guide: what c
 
 This is an early preview. It uses local Git and the agent you already run; it does not add a model service or require a new API key. A skill or MCP connection does not create a native panel or custom next/highlight controls. When a compatible host keeps the MCP request open, the optional viewer can return completed feedback to the waiting agent without another chat message. [Verified capabilities and limits](docs/validation.md).
 
+On macOS, an optional local receiver lets you finish a task, submit review comments later and see the corrected code in the same Codex chat. [Set up feedback after a turn ends](docs/review-cycle.md#feedback-after-a-codex-turn-ends).
+
 ## Install from source
 
 Requires Node.js 22 or newer and Git. On macOS/Linux, install once for your user:

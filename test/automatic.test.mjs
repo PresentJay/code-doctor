@@ -126,6 +126,17 @@ test('repository, session and global controls persist and installation never res
  f.cli('enable','--scope','global');assert.ok(f.hook());
  assert.throws(()=>f.cli('disable','--repo',f.repo,'--scope','session'),/Session scope requires/);
 });
+test('a configured receiver offers an ordinary Codex task a session-bound link without a wait',async t=>{
+ const f=await fixture(t), session='01234567-89ab-7abc-8888-123456789abc';
+ f.cli('enable','--scope','viewer');
+ const config=path.join(f.home,'.config/code-doctor/deferred.json');
+ await writeFile(config,JSON.stringify({key:'ab'.repeat(32),port:54321,codex:process.execPath}),{mode:0o600});
+ for (const cwd of [f.repo,f.dir]) assert.ok(f.hook(cwd,session).includes('export --codex-session '+session));
+ f.cli('disable','--scope','session','--repo',f.repo,'--session',session);
+ assert.doesNotMatch(f.hook(f.repo,session),/export --codex-session/);
+ f.env.SSH_CONNECTION='remote';
+ assert.doesNotMatch(f.hook(f.other,session),/export --codex-session/);
+});
 test('remote execution hints do not offer an unverified loopback viewer',async t=>{
  const f=await fixture(t);
  f.cli('enable','--scope','viewer');

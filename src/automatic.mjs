@@ -6,6 +6,7 @@ import {execFileSync} from 'node:child_process';
 import {isDeepStrictEqual} from 'node:util';
 import {jsonDocument, hash, skillFile, codexConfig, claudeConfig} from './setup-config.mjs';
 import {updateSetupFiles} from './setup.mjs';
+import {receiverConfig, sessionPattern} from './deferred-link.mjs';
 
 const packageRoot = fileURLToPath(new URL('../', import.meta.url));
 const entry = path.join(packageRoot, 'bin/code-doctor.mjs');
@@ -51,7 +52,11 @@ async function update(files, build) {
 }
 
 export async function automaticStatus({repo, session}) {
-  return state(await loadSettings(), await rootOf(repo), session);
+  return statusAtRoot({repo:await rootOf(repo),session});
+}
+// The receiver's authenticated ticket already names the canonical checkout.
+export async function statusAtRoot({repo,session}) {
+  return state(await loadSettings(),repo,session);
 }
 export async function setAutomatic({repo, session, scope = 'repo', enabled}) {
   if (!['repo','session','global','viewer'].includes(scope)) throw new Error('scope must be repo, session, global, or viewer');
@@ -153,7 +158,10 @@ export async function runAutomaticHook() {
     if (!(await lstat(cwd)).isDirectory()) return;
     const session = typeof event.session_id === 'string' ? event.session_id : undefined;
     const remoteHint = ['SSH_CONNECTION','SSH_TTY','CODESPACES','REMOTE_CONTAINERS'].some(key => process.env[key]);
-    const viewerHint = remoteHint
+    const deferred = !remoteHint && value.sessions[localViewerKey] === true && sessionPattern.test(session ?? '') && await receiverConfig().catch(()=>null);
+    const viewerHint = deferred
+      ? '\nIn Codex, export the planned review for this session with export_review (CLI: export --codex-session ' + session + '). Include the returned private URL in the final response and end the turn. Only open a live viewer or wait if the person asks.'
+      : remoteHint
       ? '\nThis execution environment indicates a remote host. Do not automatically open or wait for a loopback viewer unless the person’s browser access has been confirmed; otherwise use the conversation fallback.'
       : value.sessions[localViewerKey] === true ? '\nThe person confirmed this installation’s local viewer is reachable from their browser; use it if native feedback is unavailable.'
       : '\nLocal viewer reachability has not been confirmed for this installation. Do not automatically open or wait for it; use the conversation fallback.';
