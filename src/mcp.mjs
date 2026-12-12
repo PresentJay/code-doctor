@@ -66,6 +66,9 @@ export async function startMcp(cwd) {
       const review = await (await service()).plan(input);
       return response === 'compact' ? {...review,units:review.units.map(({patch,...unit})=>unit)} : review;
     });
+    tool('export_review', 'Save a standalone local review page for opening after the agent finishes. Link its file in the original conversation if the person can open it. The first planned block is open by default. For Codex, pass the actual host session in codexSession. If a deferred feedback URL is returned, link it and finish the turn.', {
+      reviewId:z.string().optional(), lang:z.enum(['en','ko','ja','zh-CN']).optional(), codexSession:z.string().uuid().optional(),
+    }, call('exportReview'));
     tool('record_feedback', 'Save the human’s exact feedback for a block after checking current source. Records an opinion only; never approves, edits source, sends a message, or merges.', {
       reviewId:z.string(), blockId:z.string(), text:z.string().min(1).max(8000),
     }, call('feedback'));
@@ -82,7 +85,7 @@ export async function startMcp(cwd) {
       feedbackId:z.string(), expectedVersion:z.number().int().min(1), reviewId:z.string(),
       resolution:z.enum(['addressed','dismissed']), note:z.string().min(1).max(8000),
     }, call('resolve'));
-    tool('open_review', 'Open the optional local review. Set lang to the person’s preferred language when known. Show url and skipUrl to the person, then call wait_for_review with its waitId and the current review ID. Keep token-bearing links in this conversation; do not publish them or reveal the raw waitId.', {session:z.string().min(1).max(500).optional(),lang:z.enum(['en','ko','ja','zh-CN']).optional()}, async ({session,lang}) => {
+    tool('open_review', 'Open a live local review when the person asks for it. For ordinary task completion use export_review. Set lang to the person’s preferred language, and show url and skipUrl before calling wait_for_review if the person asked you to wait. Keep token-bearing links in this conversation; do not publish them or reveal the raw waitId.', {session:z.string().min(1).max(500).optional(),lang:z.enum(['en','ko','ja','zh-CN']).optional()}, async ({session,lang}) => {
       const selected = await service();
       let viewer = viewers.get(selected.root);
       if (viewer && viewer.session !== session) throw new Error('This viewer is already bound to a different host session.');

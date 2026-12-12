@@ -4,6 +4,10 @@ import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { captureReview, validateReview, applyPlan, recordFeedback } from './review.mjs';
 import { blockContent, patchLineCount, patchRows } from './reading.mjs';
+import { resolveLocale } from '../web/i18n.mjs';
+import { receiptDirectory, receiptKey, receiverConfig, reviewUrl, sessionPattern } from './deferred-link.mjs';
+import { automaticStatus } from './automatic.mjs';
+import { renderReviewPage } from './review-page.mjs';
 
 const reviewPattern = /^review-[0-9a-f]{24}$/;
 const feedbackPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -58,9 +62,7 @@ export async function createService(cwd) {
     catch (error) { if (error.code === 'ENOENT') return undefined; throw error; }
   }
   async function prepare(relative, value, immutable = false) {
-    const file = await location(relative, true);
-    const temporary = await location(path.posix.join(path.posix.dirname(relative), `${randomUUID()}.tmp`), true);
-    const text = JSON.stringify(value, null, 2) + '\n';
+    const write = await prepareText(relative, JSON.stringify(value, null, 2) + '\n');
     if (immutable) {
       const old = await json(relative);
       if (old !== undefined) {
@@ -68,6 +70,11 @@ export async function createService(cwd) {
         return async () => {};
       }
     }
+    return write;
+  }
+  async function prepareText(relative, text) {
+    const file = await location(relative, true);
+    const temporary = await location(path.posix.join(path.posix.dirname(relative), `${randomUUID()}.tmp`), true);
     return async () => {
       try {
         await writeFile(temporary, text, {flag:'wx', mode:0o600});
@@ -183,6 +190,23 @@ export async function createService(cwd) {
   }
   const service = {
     root, read, history, feedbacks, diagnostics,
+    async exportReview({reviewId, lang, codexSession = process.env.CODEX_THREAD_ID} = {}) {
+      return mutate(async () => {
+        const review = await read({reviewId});
+        const locale = resolveLocale(lang);
+        const relative = `review-pages/${review.id}-${locale}.html`;
+        let url;
+        if (sessionPattern.test(codexSession) && (!process.env.CODEX_THREAD_ID || codexSession === process.env.CODEX_THREAD_ID)) {
+          const config = await receiverConfig();
+          if (config) {
+            const status = await automaticStatus({repo:root,session:codexSession});
+            if (status.enabled && status.localViewer) url = reviewUrl(config,{repo:root,session:codexSession,reviewId:review.id,lang:locale});
+          }
+        }
+        await (await prepareText(relative,renderReviewPage(review,locale)))();
+        return {...(url ? {url} : {}),reviewId:review.id,file:path.join(folder,relative),firstBlock:review.blocks[0]?.title ?? null};
+      });
+    },
     async submitted({session}) {
       const batch = await json(batchPath(session));
       if (!batch) return null;
@@ -193,6 +217,40 @@ export async function createService(cwd) {
       const current = latest.id === review.id && batch.fingerprint === review.fingerprint && (await freshness(review)).state === 'current';
       const pending = items.every((item,index) => item.reviewId === review.id && item.fingerprint === review.fingerprint && sameTask(item.task,review.task) && item.state === 'pending' && item.version === batch.items[index].version);
       return {...batch, status:current && pending ? 'ready' : 'changed', items};
+    },
+    async receive({session, reviewId, batchId}, storage=receiptDirectory) {
+      if (!sessionPattern.test(session) || !reviewPattern.test(reviewId) || !feedbackPattern.test(batchId)) throw new Error('Invalid deferred submission.');
+      const key = receiptKey({repo:root,session,reviewId});
+      const file = path.join(storage,key+'.json');
+      const info = await lstat(file);
+      if (!info.isFile() || info.uid!==process.getuid() || (info.mode & 0o077)) throw new Error('Invalid private receipt.');
+      const receipt = JSON.parse(await readFile(file,'utf8'));
+      if (receipt.batchId!==batchId || !Array.isArray(receipt.items) || !receipt.items.length || receipt.items.length>100 ||
+          receipt.items.some(item=>!feedbackPattern.test(item.id) || item.version!==1) ||
+          new Set(receipt.items.map(item=>item.id)).size!==receipt.items.length) throw new Error('Receipt does not match this submission.');
+      await mutate(async () => {
+        const previous = await json(batchPath(session));
+        if (previous?.id===batchId) return;
+        const review = await read();
+        if (review.id!==reviewId || (await freshness(review)).state!=='current') {
+          await (await prepare('stale-'+key+'.json',{state:'changed'}))();
+          return;
+        }
+        if (await json('stale-'+key+'.json')) return;
+        const writes = [];
+        for (const {id,blockId,text} of receipt.items) {
+          const value = {...await recordFeedback({cwd:root,review,blockId,text}),id,state:'pending',version:1};
+          const existing = await json('feedback-'+id+'.json');
+          if (existing) {
+            if (existing.reviewId!==reviewId || existing.blockId!==blockId || existing.text!==text || existing.state!=='pending') throw new Error('Submitted opinion has changed.');
+          } else writes.push(await prepare('feedback-'+id+'.json',value));
+        }
+        const items = receipt.items.map(({id,version})=>({id,version}));
+        writes.push(await prepare(batchPath(session),{id:batchId,repoRoot:root,reviewId,fingerprint:review.fingerprint,items,submittedAt:new Date().toISOString()}));
+        for (const write of writes) await write();
+      });
+      const batch = await service.submitted({session});
+      return batch?.id===batchId ? batch : {status:'changed',items:[]};
     },
     async submit({session, reviewId, items, allowEmpty = false}) {
       const target = batchPath(session);

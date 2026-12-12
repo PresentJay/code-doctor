@@ -26,6 +26,41 @@ function data(result) {
   assert.equal(result.isError, undefined, result.content?.[0]?.text);
   return JSON.parse(result.content[0].text);
 }
+test('a review exported through MCP opens after disconnect and keeps its original code and order', {timeout:30000}, async t=>{
+  const root = await fixture(t);
+  const service = await createService(root);
+  await writeFile(path.join(root,'b.js'),'const example = "<img src=x onerror=alert(1)>";\n');
+  const captured = await service.capture({task:'Review on return'});
+  const [primary,secondary] = ['b.js','a.js'].map(file=>captured.units.find(unit=>unit.file === file));
+  const planned = await service.plan({reviewId:captured.id, summary:'Review the added input first.', blocks:[
+    {id:'input',title:'Input <example>',comment:'Read the input first.',importance:'high',unitIds:[primary.id],
+      focus:[{unitId:primary.id,side:'new',startLine:1,endLine:1}]},
+    {id:'constant',title:'Existing constant',comment:'Check the supporting change.',importance:'normal',unitIds:[secondary.id]},
+  ]});
+  const client = new Client({name:'saved-review-test',version:'1.0.0'});
+  await client.connect(new StdioClientTransport({command:process.execPath,args:[entry,'mcp','--repo',root],stderr:'pipe'}));
+  let exported;
+  try {
+    exported = data(await client.callTool({name:'export_review',arguments:{reviewId:planned.id,lang:'ko'}}));
+  } finally { await client.close(); }
+  const {file,reviewId} = exported;
+  assert.equal(reviewId,planned.id);
+  const openedAfterDisconnect = await readFile(file,'utf8');
+  assert.match(openedAfterDisconnect,/<html lang="ko">/);
+  assert.doesNotMatch(openedAfterDisconnect,/127\.0\.0\.1:\d+\/r\//);
+  assert.match(openedAfterDisconnect,/<details id="block-1" open>/);
+  assert.ok(openedAfterDisconnect.indexOf('Input &lt;example&gt;') < openedAfterDisconnect.indexOf('Existing constant'));
+  assert.match(openedAfterDisconnect,/&lt;img src=x onerror=alert\(1\)&gt;/);
+  assert.doesNotMatch(openedAfterDisconnect,/<(?:script|img)\b/i);
+  assert.match(openedAfterDisconnect,/export const answer = 2;/);
+  assert.equal(git(root,'check-ignore','-q',file).length,0);
+  await writeFile(path.join(root,'a.js'),'export const answer = 3;\n');
+  await service.capture();
+  const replay = run(root,'export','--review',planned.id,'--lang','ko');
+  assert.equal(replay.status,0,replay.stderr);
+  assert.equal(JSON.parse(replay.stdout).file,file);
+  assert.equal(await readFile(file,'utf8'),openedAfterDisconnect);
+});
 test('a new task after commits requires an explicit comparison without losing its prior review', {timeout:30000}, async t=>{
   const root = await fixture(t);
   const service = await createService(root);
@@ -85,7 +120,7 @@ test('CLI and actual stdio MCP share source, exact coverage and stale feedback b
   let errors = ''; transport.stderr?.on('data',chunk=>errors+=chunk);
   t.after(()=>client.close()); await client.connect(transport);
   const tools = await client.listTools();
-  assert.deepEqual(tools.tools.map(x=>x.name).sort(),['capture_review','list_feedback','open_review','plan_review','read_block','read_review','read_submitted_feedback','record_feedback','resolve_feedback','select_repository','wait_for_review']);
+  assert.deepEqual(tools.tools.map(x=>x.name).sort(),['capture_review','export_review','list_feedback','open_review','plan_review','read_block','read_review','read_submitted_feedback','record_feedback','resolve_feedback','select_repository','wait_for_review']);
   const invalidContext = await client.callTool({name:'capture_review',arguments:{context:{references:[{title:'출처',source:'docs/source.md',unexpected:'거절할 값'}]}}});
   assert.equal(invalidContext.isError,true);
   const saved = data(await client.callTool({name:'read_review',arguments:{}}));

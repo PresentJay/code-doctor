@@ -13,6 +13,8 @@ const help = `Code Doctor 0.1.0-rc.2 (Node >=22, Git required)
            Unchanged code preserves its plan.
   read     --repo PATH [--review ID --view full|outline|guide]
            guide returns every ordered block with verified code for the existing conversation/diff.
+  export   --repo PATH [--review ID --lang en|ko|ja|zh-CN]
+           Save the local review. With --codex-session ID and a configured receiver, also return a feedback URL.
   block    --repo PATH [--review ID --block ID --view focus|full]
   plan     --repo PATH --file PLAN.json   (reviewId, summary, blocks)
   feedback --repo PATH --review ID --block ID --text TEXT
@@ -21,6 +23,7 @@ const help = `Code Doctor 0.1.0-rc.2 (Node >=22, Git required)
   mcp      --repo PATH                   (stdio; no model API key)
   serve    --repo PATH [--port 0 --session ID] (optional web review; keep running)
   submitted --repo PATH --session ID     (read explicitly submitted feedback for this session)
+  receive  --repo PATH --session ID --review ID --batch ID   (validate a linked checkout submission in its original chat)
   install  [--host both|codex|claude] [--with-git-ignore] [--local-viewer]
            --with-git-ignore adds /.code-doctor/ to your user Git exclude file.
            --local-viewer confirms this computer's viewer is reachable by your browser.
@@ -38,9 +41,9 @@ try {
     repo:{type:'string',default:process.cwd()}, base:{type:'string'},
     task:{type:'string'},kind:{type:'string'},issue:{type:'string'},context:{type:'string'},
     file:{type:'string'},review:{type:'string'},block:{type:'string'},text:{type:'string'},
-    host:{type:'string',default:'both'},scope:{type:'string',default:'repo'},session:{type:'string'},
-    feedback:{type:'string'},version:{type:'string'},resolution:{type:'string'},note:{type:'string'},state:{type:'string',default:'pending'},
-    view:{type:'string'},port:{type:'string',default:'0'},help:{type:'boolean',short:'h'},'with-git-ignore':{type:'boolean',default:false},'local-viewer':{type:'boolean',default:false},
+    host:{type:'string',default:'both'},scope:{type:'string',default:'repo'},session:{type:'string'},'codex-session':{type:'string'},
+    batch:{type:'string'},feedback:{type:'string'},version:{type:'string'},resolution:{type:'string'},note:{type:'string'},state:{type:'string',default:'pending'},
+    view:{type:'string'},lang:{type:'string'},port:{type:'string',default:'0'},help:{type:'boolean',short:'h'},'with-git-ignore':{type:'boolean',default:false},'local-viewer':{type:'boolean',default:false},
   }});
   const command = positionals[0];
   if (values.help || !command) { process.stdout.write(help); }
@@ -74,9 +77,14 @@ try {
         result = await service.capture(options);
       }
       else if (command === 'read') result = await service.read({reviewId:values.review,view:values.view});
+      else if (command === 'export') result = await service.exportReview({reviewId:values.review,lang:values.lang,codexSession:values['codex-session']});
       else if (command === 'block') result = await service.block({reviewId:values.review,blockId:values.block,view:values.view});
       else if (command === 'feedbacks') result = await service.feedbacks({reviewId:values.review,state:values.state});
       else if (command === 'submitted') result = await service.submitted({session:values.session});
+      else if (command === 'receive') {
+        if (process.env.CODEX_THREAD_ID && values.session!==process.env.CODEX_THREAD_ID) throw new Error('This submission belongs to a different Codex chat.');
+        result = await service.receive({session:values.session,reviewId:values.review,batchId:values.batch});
+      }
       else if (command === 'resolve') result = await service.resolve({feedbackId:values.feedback,expectedVersion:Number(values.version),reviewId:values.review,resolution:values.resolution,note:values.note});
       else if (command === 'plan') {
         if (!values.file) throw new Error('plan requires --file');
